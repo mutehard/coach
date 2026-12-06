@@ -7,9 +7,9 @@
      Facts. L'empreinte est recalculee par sceller-csp.py, appele par preparer-deploiement.py :
      apres toute modification du script, la relancer, sinon la page reste blanche.
      frame-ancestors est sans effet dans une balise meta, et GitHub Pages ne pose pas d'en-tetes. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-JBc4pg9RW1YeJ22lk4q0wNuZlyofyn09hdq5BWLTUVE='; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; manifest-src blob: data:; connect-src https://api.groq.com https://world.openfoodfacts.org; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WXNoXqs2VWSIE4eFi8qOSii3X7ttrQDls94KydIlVJQ='; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; manifest-src blob: data:; connect-src https://api.groq.com https://world.openfoodfacts.org; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Coach v15.18</title>
+<title>Coach v15.19</title>
 
 <!-- Application privée : on interdit le référencement, quel que soit l'hébergeur.
      Un robots.txt ne serait pas lu sur un site projet GitHub Pages (sous-dossier). -->
@@ -32,6 +32,19 @@
   transitent par l'API Groq, avec la clé saisie dans les réglages.
 
   CHANGELOG
+    v15.19 — **Une pause se declare apres coup et a l'avance.** Demande de l'utilisateur :
+             « enregistrer une periode de pause qui a commence quelques jours auparavant et qui
+             s'arretera quelques jours plus tard ». « Demarrer » ne posait qu'un debut au jour
+             meme, « Terminer » qu'une fin au jour meme.
+             1. « Declarer une pause » ouvre une saisie a deux dates : debut, passe possible ;
+                fin incluse, future possible ou vide. Les chevauchements sont refuses.
+             2. `pauseEnCours()` designe la pause qui couvre AUJOURD'HUI, et non plus celle
+                sans fin : une pause finissant dans trois jours aurait ete rangee parmi les
+                passees, et ses jours rendus aux bilans.
+             3. Reglages en trois groupes — en cours, a venir, passees — avec « Modifier » pour
+                fixer ou deplacer une fin, et « Terminer aujourd'hui ».
+             4. L'analyse recoit la date de retour prevue (`fin_de_pause_prevue`).
+
     v15.18 — **Corrections de la revue complete du 24 novembre 2026.** Securite et calculs
              sans defaut ; trois corrections de code.
              1. LA MASSE GRASSE DU PROFIL VIENT DU RELEVE LE PLUS RECENT. Un releve saisi apres
@@ -3488,16 +3501,35 @@ function enPause(date) {
   return pauses().some(p => d >= p.debut && (!p.fin || d <= p.fin));
 }
 
-/* La pause en cours, ou null. Il ne peut y en avoir qu'une : `demarrerPause`
-   referme la précédente avant d'en ouvrir une. */
-function pauseEnCours() { return pauses().find(p => !p.fin) || null; }
+/* La pause qui couvre AUJOURD'HUI, ou null.
 
-function demarrerPause() {
-  const l = S().pauses || (S().pauses = []);
-  if (pauseEnCours()) return false;
-  l.push({ debut: TODAY(), fin: null });
+   v15.19 : une pause peut se declarer apres coup et a l'avance — un debut passe, une fin
+   future. « En cours » ne veut donc plus dire « sans date de fin », mais « aujourd'hui en
+   fait partie ». L'ancienne definition aurait range une pause finissant dans trois jours
+   parmi les pauses passees, et rendu ces trois jours aux bilans. */
+function pauseEnCours() {
+  const t = TODAY();
+  return pauses().find(p => p.debut <= t && (!p.fin || p.fin >= t)) || null;
+}
+
+/* Enregistre une pause, ou en remplace une (`remplace` = son debut). Rend un message
+   d'erreur, ou null. Les chevauchements sont REFUSES plutot que fusionnes : deux periodes
+   qui se recouvrent viennent presque toujours d'une erreur de date, et une fusion
+   silencieuse en ferait une periode que l'utilisateur n'a jamais saisie. `fin` vide = la
+   pause dure jusqu'a ce qu'on la termine. */
+function enregistrerPause(debut, fin, remplace) {
+  if (!dateValide(debut)) return 'Date de début invalide.';
+  if (fin && !dateValide(fin)) return 'Date de fin invalide.';
+  if (fin && fin < debut) return 'La fin précède le début.';
+  const autres = pauses().filter(p => p.debut !== remplace);
+  const ouvert = '9999-12-31';
+  if (autres.some(p => debut <= (p.fin || ouvert) && (fin || ouvert) >= p.debut)) {
+    return 'Cette période chevauche une pause déjà déclarée.';
+  }
+  S().pauses = autres.concat([{ debut: debut, fin: fin || null }])
+    .sort((a, b) => a.debut.localeCompare(b.debut));
   save();
-  return true;
+  return null;
 }
 
 function terminerPause() {
@@ -7855,6 +7887,9 @@ function donneesCoach(nbJours, exclureJourCourant, compact) {
                /* PAUSE DECLAREE. Le drapeau `en_pause` de chaque journee dit lesquelles ;
                   ces deux champs evitent au modele d avoir a les compter. */
                pause_en_cours: !!pauseEnCours(),
+               /* Date de retour quand elle est connue (v15.19) : une pause peut
+                  maintenant etre declaree avec sa fin. */
+               fin_de_pause_prevue: (pauseEnCours() || {}).fin || null,
                jours_en_pause_sur_la_periode: np,
                note_pause: np
                  ? 'certaines journees sont marquees en_pause=1 : coupure VOLONTAIRE et '
@@ -8468,7 +8503,7 @@ function consignesConditionnelles(d, emploi) {
   }
   if (d.retention_eau) out.push('- LE POIDS SAUTE D\'UN JOUR A L\'AUTRE SANS QUE RIEN NE CHANGE. Si "retention_eau" est présent, l\'écart à la tendance est de l\'eau et du contenu digestif : ne l\'interprète jamais comme une prise ou une perte de gras. Le bloc "mesures", quand il existe, tranche bien mieux que la balance — un tour de taille qui baisse pendant qu\'une cuisse et un bras tiennent est une perte de gras avec maintien de la masse maigre, et cela mérite d\'être dit ;\n');
   if (chg) out.push('- LES OBJECTIFS ONT PU CHANGER PENDANT LA PÉRIODE, et chaque journée est jugée contre l\'objectif qui était le sien ce jour-là. La colonne "kcal_cible" peut donc varier en marche d\'escalier : ce n\'est PAS une incohérence des données, c\'est une décision datée de la personne, listée dans "energie.changements_d_objectif". Ne reproche jamais un changement d\'objectif et ne compare jamais une journée à une cible qui n\'existait pas encore. Si la période en contient un, dis-le en une phrase et juge chaque segment pour ce qu\'il est ;\n');
-  if (pauses) out.push('- PAUSE DÉCLARÉE. Une journée dont "en_pause" vaut 1 — ou comptée dans "journees_en_pause" d\'une ligne hebdomadaire — est une coupure VOLONTAIRE et assumée : vacances, semaine chargée, pause alimentaire planifiée. C\'est un outil légitime en phase de perte prolongée, pas un relâchement. Ne la compte NI dans un écart énergétique, NI dans une charge d\'alcool, ne la présente jamais comme un manquement, et n\'en tire aucune conclusion sur la variation de poids — sodium, alcool et glycogène y retiennent de l\'eau et masquent la masse grasse. Si la période en contient, dis en une phrase que ces jours sont écartés du bilan, puis analyse les autres normalement. Si la personne est encore en pause, ne propose aucun changement à appliquer maintenant : formule ce qui sera à reprendre au retour ;\n');
+  if (pauses) out.push('- PAUSE DÉCLARÉE. Une journée dont "en_pause" vaut 1 — ou comptée dans "journees_en_pause" d\'une ligne hebdomadaire — est une coupure VOLONTAIRE et assumée : vacances, semaine chargée, pause alimentaire planifiée. C\'est un outil légitime en phase de perte prolongée, pas un relâchement. Ne la compte NI dans un écart énergétique, NI dans une charge d\'alcool, ne la présente jamais comme un manquement, et n\'en tire aucune conclusion sur la variation de poids — sodium, alcool et glycogène y retiennent de l\'eau et masquent la masse grasse. Si la période en contient, dis en une phrase que ces jours sont écartés du bilan, puis analyse les autres normalement. Si la personne est encore en pause, ne propose aucun changement à appliquer maintenant : formule ce qui sera à reprendre au retour, daté par "suivi.fin_de_pause_prevue" quand il est connu ;\n');
   if ((d.suivi || {}).phase === 'demarrage') out.push('- ANCIENNETÉ DU SUIVI. Le bloc "suivi" dit depuis combien de jours cette personne enregistre. Quand "phase" vaut "demarrage" — moins de quinze jours — plusieurs conclusions ne sont PAS SOUTENUES par les données, et s\'en abstenir est une question d\'exactitude avant d\'être une question de ton :\n  · un poids qui ne descend pas sur une ou deux semaines ne démontre RIEN. Les variations d\'eau, de glycogène et de contenu digestif dépassent largement la perte de gras attendue sur cette durée. N\'écris ni « stagnation », ni « le déficit n\'est pas réel », ni « ton apport est proche du maintien » ;\n  · un plancher de fibres ou de protéines encore loin du compte est ATTENDU à ce stade : changer ses habitudes et ses quantités demande des semaines, pas des jours. Ne le présente pas comme un manquement ;\n  · dis explicitement ce que la période ne permet pas encore de conclure, puis nomme ce qui est DÉJÀ acquis — la régularité de l\'enregistrement, un plancher tenu, une habitude installée ;\n  · un seul changement à installer, choisi pour être tenable, pas trois.\n  Au-delà de quinze jours, "phase" vaut "etabli" : reprends alors le ton habituel, direct et exigeant, et juge la tendance de poids sans ménagement.\n');
   return out.length ? '\n' + out.join('') : '';
 }
@@ -10117,23 +10152,38 @@ function editFood(f) {
 function renderPauseSettings() {
   const box = $('#sPause');
   if (!box) return;
+  const t = TODAY();
   const cur = pauseEnCours();
-  const passees = pauses().filter(p => p.fin).sort((a, b) => b.debut.localeCompare(a.debut));
+  /* Trois groupes depuis la v15.19 : en cours, a venir, passees. Une pause est PASSEE quand
+     sa fin est derriere nous — et non plus des qu'elle a une fin, puisqu'une fin peut
+     maintenant etre fixee a l'avance. */
+  const avenir = pauses().filter(p => p.debut > t).sort((a, b) => a.debut.localeCompare(b.debut));
+  const passees = pauses().filter(p => p.fin && p.fin < t).sort((a, b) => b.debut.localeCompare(a.debut));
+  /* Date ABSOLUE ici, pas `frDate` : dans un intervalle, « du 16 août au Hier » ne
+     se lit pas. Les libellés relatifs servent à désigner une journée, pas à borner
+     une période. */
+  const abs = s => cap1(parseD(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }));
   let h = '';
   if (cur) {
-    const n = joursEnPause(cur.debut, TODAY());
+    const n = joursEnPause(cur.debut, t);
     h += '<div class="prio ok" style="margin:0 0 10px"><b>Pause en cours depuis le ' +
-         frDate(cur.debut) + '.</b> ' + n + (n > 1 ? ' jours' : ' jour') +
-         ' pour l\'instant. Tes journées restent enregistrées.</div>' +
-         '<button class="btn sm pri" id="pauseStop" style="width:100%">Terminer la pause</button>';
-  } else {
-    h += '<button class="btn sm" id="pauseGo" style="width:100%">Démarrer une pause</button>';
+         abs(cur.debut) + (cur.fin ? ', jusqu\'au ' + abs(cur.fin) + ' inclus' : '') + '.</b> ' +
+         n + (n > 1 ? ' jours' : ' jour') + ' pour l\'instant. Tes journées restent enregistrées.</div>' +
+         '<div class="grid2" style="margin-bottom:9px">' +
+         '<button class="btn sm gho" data-pauseedit="' + esc(cur.debut) + '" style="width:100%">Modifier</button>' +
+         '<button class="btn sm pri" id="pauseStop" style="width:100%">Terminer aujourd\'hui</button></div>';
+  }
+  h += '<button class="btn sm" id="pauseNew" style="width:100%">Déclarer une pause</button>';
+  if (avenir.length) {
+    h += '<h3 class="sub">Pauses à venir</h3>' + avenir.map(p =>
+      '<div class="entry" style="padding:9px 12px"><div class="grow"><div class="nm">' +
+      (p.fin ? (p.fin !== p.debut ? 'Du ' + abs(p.debut) + ' au ' + abs(p.fin) : 'Le ' + abs(p.debut))
+             : 'À partir du ' + abs(p.debut)) + '</div></div>' +
+      /* Un seul bouton : deux tronquaient les dates sur un ecran de telephone. Retirer
+         se fait depuis la feuille de modification. */
+      '<button class="btn sm gho" data-pauseedit="' + esc(p.debut) + '">Modifier</button></div>').join('');
   }
   if (passees.length) {
-    /* Date ABSOLUE ici, pas `frDate` : dans un intervalle, « du 16 août au Hier » ne
-       se lit pas. Les libellés relatifs servent à désigner une journée, pas à borner
-       une période. */
-    const abs = s => cap1(parseD(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }));
     h += '<h3 class="sub">Pauses passées</h3>' + passees.slice(0, 6).map(p => {
       const n = joursEnPause(p.debut, p.fin);
       return '<div class="entry" style="padding:9px 12px"><div class="grow"><div class="nm">' +
@@ -10145,11 +10195,50 @@ function renderPauseSettings() {
   poserHtml(box, h);
 }
 
+/* SAISIE D'UNE PAUSE (v15.19). Demande de l'utilisateur : « enregistrer une periode de
+   pause qui a commence quelques jours auparavant et qui s'arretera quelques jours plus
+   tard ». Jusqu'ici, « Demarrer » ne posait qu'un debut a la date du jour, et « Terminer »
+   une fin a la date du jour : une pause oubliee ou planifiee ne se declarait pas. */
+function ouvrirSaisiePause(existante) {
+  const p = existante || { debut: TODAY(), fin: null };
+  sheet(existante ? 'Modifier la pause' : 'Déclarer une pause',
+    '<p class="muted" style="margin-bottom:12px">Les journées en pause restent enregistrées, ' +
+    'mais elles sont écartées des moyennes, de la charge d\'alcool et de la tendance de poids. ' +
+    'Le début peut être passé, la fin à venir.</p>' +
+    '<div class="grid2"><label class="f"><span>Début</span><input class="in" id="pzDeb" type="date" value="' +
+    esc(p.debut) + '"></label>' +
+    '<label class="f"><span>Fin, incluse</span><input class="in" id="pzFin" type="date" value="' +
+    esc(p.fin || '') + '"></label></div>' +
+    '<p class="tiny" style="margin:-4px 0 12px">Sans date de fin, la pause dure jusqu\'à ce que tu la termines.</p>' +
+    '<button class="btn pri" id="pzOk">Enregistrer</button>' +
+    (existante ? '<button class="btn dan gho" id="pzDel" style="margin-top:9px">Retirer cette pause</button>' : ''),
+    el => {
+      const del = el.querySelector('#pzDel');
+      if (del) del.onclick = () => {
+        if (!confirm('Retirer cette pause ? Ses journées et ses pesées seront de nouveau comptées dans les bilans et la tendance.')) return;
+        S().pauses = pauses().filter(x => x.debut !== existante.debut);
+        save(); closeSheet(); renderPauseSettings(); renderToday(); renderHistory();
+        toast('Pause retirée');
+      };
+      el.querySelector('#pzOk').onclick = () => {
+        const err = enregistrerPause(el.querySelector('#pzDeb').value,
+                                     el.querySelector('#pzFin').value || null,
+                                     existante ? existante.debut : null);
+        if (err) { toast(err); return; }
+        closeSheet(); renderPauseSettings(); renderToday(); renderHistory();
+        toast('Pause enregistrée. Continue à enregistrer, rien ne sera jugé.');
+      };
+    });
+}
+
 $('#sPause').onclick = e => {
-  if (e.target.closest('#pauseGo')) {
-    demarrerPause();
-    renderPauseSettings(); renderToday(); renderHistory();
-    toast('Pause démarrée. Continue à enregistrer, rien ne sera jugé.');
+  const edit = e.target.closest('[data-pauseedit]');
+  if (e.target.closest('#pauseNew')) {
+    ouvrirSaisiePause();
+  } else if (edit) {
+    const d = edit.getAttribute('data-pauseedit');
+    const p = pauses().find(x => x.debut === d);
+    if (p) ouvrirSaisiePause(p);
   } else if (e.target.closest('#pauseStop')) {
     terminerPause();
     renderPauseSettings(); renderToday(); renderHistory();
@@ -10546,7 +10635,8 @@ function docNutrition() {
     pp('<b>Une pause, ça se déclare.</b> Vacances, semaine chargée, coupure assumée : les ' +
        'journées en pause sont écartées des moyennes et de la charge d\'alcool, et Coach n\'en ' +
        'tire aucune conclusion sur ton poids, car l\'eau y masque tout. Ce n\'est pas un ' +
-       'relâchement, c\'est un outil.') +
+       'relâchement, c\'est un outil. Tu peux la déclarer après coup ou à l\'avance, dans ' +
+       'les Réglages : un début passé, une fin à venir, ou pas de fin du tout.') +
 
     h2('Ce que Coach ne fait pas') +
     pp('Autant être clair tout de suite :') +
