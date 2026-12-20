@@ -10,7 +10,7 @@
      frame-ancestors est sans effet dans une balise meta, et GitHub Pages ne pose pas d'en-tetes. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gwm16QM4Ds4NNJ7LZ31HTodix/Dt/gNs0PSXvA8Vpd8='; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; manifest-src blob: data:; connect-src 'self' https://api.groq.com https://world.openfoodfacts.org; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Coach v15.20</title>
+<title>Coach v15.21</title>
 
 <!-- Application privée : on interdit le référencement, quel que soit l'hébergeur.
      Un robots.txt ne serait pas lu sur un site projet GitHub Pages (sous-dossier). -->
@@ -33,7 +33,13 @@
   transitent par l'API Groq, avec la clé saisie dans les réglages.
 
   CHANGELOG
-    v15.20 — **Mise a jour automatique, comme Chez Nini et My Library.** iOS garde l'app en
+    v15.21 — **Section Conseil en double retiree.** Depuis la v8.0, une seconde copie de
+             `#view-conseil` (avec `#chat`, `#askIn`, `#askGo`) restait hors de `#app`, juste
+             avant la barre d'onglets : vestige de la premiere insertion, mal placee, jamais
+             retiree apres son deplacement. Invisible (showTab ne bascule que la premiere,
+             la seconde gardait `hidden`), mais quatre identifiants en double. Premiere
+             publication qui eprouve la mise a jour automatique de la v15.20.
+    v15.20 —**Mise a jour automatique, comme Chez Nini et My Library.** iOS garde l'app en
              memoire des jours et peut resservir sa copie de la page : une version publiee
              n'arrivait qu'apres une fermeture forcee, parfois une reinstallation.
              1. Au demarrage et a chaque retour dans l'app, au plus toutes les 10 minutes,
@@ -2558,15 +2564,6 @@ input[type=date].in::-webkit-datetime-edit-fields-wrapper{padding:0}
 </div>
 
 <!-- ============ BARRE D'ONGLETS ============ -->
-  <!-- ============ CONSEIL ============ -->
-  <section id="view-conseil" class="hidden">
-    <div id="chat"></div>
-    <div class="askbar">
-      <textarea id="askIn" rows="1" placeholder="Pose ta question à Coach…"></textarea>
-      <button id="askGo" aria-label="Envoyer">➤</button>
-    </div>
-  </section>
-
 <nav class="tabs"><div class="in2">
   <button data-tab="today" class="on"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M4 9h16M9 4v16"/></svg>Journal</button>
   <button data-tab="history"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16"/><path d="M8 15v-4M12 15V8M16 15v-6"/></svg>Suivi</button>
