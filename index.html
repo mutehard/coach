@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <!-- POLITIQUE DE SECURITE (v15.9). Seconde ligne de defense derriere esc() : seul le script
-     dont l'empreinte figure ici peut s'executer, et le reseau ne joint que Groq et Open Food
-     Facts. L'empreinte est recalculee par sceller-csp.py, appele par preparer-deploiement.py :
+     dont l'empreinte figure ici peut s'executer, et le reseau ne joint que Groq, Open Food
+     Facts et, depuis la v15.20, la page elle-meme ('self' : lecture du numero de version pour
+     la mise a jour automatique, rien n'est envoye ; ne pas le retirer). L'empreinte est recalculee par sceller-csp.py, appele par preparer-deploiement.py :
      apres toute modification du script, la relancer, sinon la page reste blanche.
      frame-ancestors est sans effet dans une balise meta, et GitHub Pages ne pose pas d'en-tetes. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WXNoXqs2VWSIE4eFi8qOSii3X7ttrQDls94KydIlVJQ='; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; manifest-src blob: data:; connect-src https://api.groq.com https://world.openfoodfacts.org; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gwm16QM4Ds4NNJ7LZ31HTodix/Dt/gNs0PSXvA8Vpd8='; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; manifest-src blob: data:; connect-src 'self' https://api.groq.com https://world.openfoodfacts.org; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Coach v15.19</title>
+<title>Coach v15.20</title>
 
 <!-- Application privée : on interdit le référencement, quel que soit l'hébergeur.
      Un robots.txt ne serait pas lu sur un site projet GitHub Pages (sous-dossier). -->
@@ -32,7 +33,18 @@
   transitent par l'API Groq, avec la clé saisie dans les réglages.
 
   CHANGELOG
-    v15.19 — **Une pause se declare apres coup et a l'avance.** Demande de l'utilisateur :
+    v15.20 — **Mise a jour automatique, comme Chez Nini et My Library.** iOS garde l'app en
+             memoire des jours et peut resservir sa copie de la page : une version publiee
+             n'arrivait qu'apres une fermeture forcee, parfois une reinstallation.
+             1. Au demarrage et a chaque retour dans l'app, au plus toutes les 10 minutes,
+                lecture des 4 premiers Ko de la page en ligne sans cache ; si son titre
+                annonce une version plus recente, rechargement a une adresse neuve
+                (`?maj=X.Y`), une seule tentative par version.
+             2. Apres une heure en arriere-plan, rechargement simple.
+             3. Jamais pendant un travail en cours : feuille ouverte, attente de Groq,
+                question tapee dans Conseil, photo ou fichier en cours de choix.
+             `'self'` ajoute a connect-src ; l'audit admet ce seul appel, sans corps ni cle.
+    v15.19 —**Une pause se declare apres coup et a l'avance.** Demande de l'utilisateur :
              « enregistrer une periode de pause qui a commence quelques jours auparavant et qui
              s'arretera quelques jours plus tard ». « Demarrer » ne posait qu'un debut au jour
              meme, « Terminer » qu'une fin au jour meme.
@@ -7483,6 +7495,30 @@ async function runAnalysis() {
 const VERSION_APP = (document.title.match(/v[\d.]+/) || ['']) [0];
 { const n = document.getElementById('aPropVer'); if (n) n.textContent = VERSION_APP; }
 
+/* MISE A JOUR AUTOMATIQUE (v15.20) — fonctions pures, reprises de Chez Nini v4.25 et v4.17.
+   Versions « 15.20 » comparees nombre par nombre : 15.10 vient apres 15.9, ce qu'une
+   comparaison de chaines ou de decimaux ferait a l'envers. */
+function comparerVersions(a, b) {
+  const x = String(a || '').split('.').map(n => parseInt(n, 10) || 0), y = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0 ? -1 : 1; }
+  return 0;
+}
+/* « X.Y » lu dans le titre de la page publiee, le meme que verifie l'audit ; '' sinon. */
+function versionDansPage(html) {
+  const m = /<title>Coach v(\d+\.\d+)<\/title>/.exec(String(html || ''));
+  return m ? m[1] : '';
+}
+/* Vrai si la version en ligne est plus recente ET qu'on n'a pas deja recharge pour elle :
+   sans ce second terme, un serveur qui renverrait encore l'ancienne page (cache de
+   GitHub Pages a peine publie) ferait recharger l'app en boucle. */
+function majADemander(enLigne, actuelle, dejaTentee) {
+  return !!enLigne && comparerVersions(enLigne, actuelle) > 0 && enLigne !== dejaTentee;
+}
+const DELAI_RECHARGE = 3600000;
+function rechargerAuRetour(cacheeLe, maintenant, occupe) {
+  return cacheeLe > 0 && maintenant - cacheeLe >= DELAI_RECHARGE && !occupe;
+}
+
 const JOURS_ANALYSE = 60;
 /* LA CARTE ET L'ANALYSE LISENT LA MEME PERIODE : celle que l'utilisateur a choisie.
 
@@ -11480,6 +11516,63 @@ if (!S().apiKey) {
     }
   }, 400);
 }
+
+/* MISE A JOUR AUTOMATIQUE (v15.20), comme Chez Nini et My Library.
+
+   iOS garde l'app en memoire des jours entiers, et quand il la relance il peut resservir
+   sa copie de la page : `location.reload()` seul ne suffit pas (Chez Nini a du etre
+   reinstallee pour voir sa v4.24). D'ou deux mecanismes :
+   1. au demarrage et a chaque retour, au plus toutes les 10 minutes, on lit les 4 premiers
+      Ko de la page publiee SANS CACHE (le titre est vers l'octet 1100 ; GitHub repond 206,
+      un serveur qui ignore Range renvoie tout, sans gene). Si le titre annonce une version
+      plus recente, on recharge a une adresse que l'appareil n'a jamais vue (`?maj=X.Y`) ;
+   2. apres une heure ou plus en arriere-plan, rechargement simple.
+
+   JAMAIS PENDANT UN TRAVAIL EN COURS : feuille ouverte (editeur de repas, saisie, import),
+   attente de Groq (`#loader`), question tapee dans Conseil, ou photo / fichier demande il y
+   a moins de deux minutes — le selecteur de photos d'iOS met l'app en arriere-plan, et son
+   retour declencherait la verification avant que la photo choisie soit traitee. On
+   reessaie au retour suivant. Le journal ne craint rien : `save()` ecrit dans localStorage
+   a chaque modification, rien n'attend en memoire.
+
+   RIEN N'EST ENVOYE : une simple lecture de la page publique, sans corps ni cle. L'audit
+   n'admet qu'un seul appel vers `location.pathname`, et le verifie. */
+const DELAI_VERIF_MAJ = 600000, DELAI_CHOIX_FICHIER = 120000;
+let cacheeLe = 0, majVerifieeLe = 0, fichierDemandeLe = 0;
+document.addEventListener('click', ev => {
+  if (ev.target && ev.target.type === 'file') fichierDemandeLe = Date.now();
+}, true);
+function travailEnCours() {
+  const q = $('#askIn');
+  return !!($('.sheet') || $('#loader') || (q && q.value.trim()) ||
+            Date.now() - fichierDemandeLe < DELAI_CHOIX_FICHIER);
+}
+async function verifierMaj() {
+  const t = Date.now();
+  if (t - majVerifieeLe < DELAI_VERIF_MAJ) return;
+  majVerifieeLe = t;
+  let html = '';
+  try {
+    const rep = await fetch(location.pathname + '?v=' + t, { cache: 'no-store', headers: { 'Range': 'bytes=0-4095' } });
+    if (!rep.ok) return;
+    html = await rep.text();
+  } catch (e) { return; }
+  const enLigne = versionDansPage(html), deja = new URLSearchParams(location.search).get('maj') || '';
+  if (!majADemander(enLigne, VERSION_APP.slice(1), deja)) return;
+  if (travailEnCours()) { majVerifieeLe = 0; return; }
+  location.replace(location.pathname + '?maj=' + encodeURIComponent(enLigne) + location.hash);
+}
+function auRetour() {
+  if (rechargerAuRetour(cacheeLe, Date.now(), travailEnCours())) { location.reload(); return; }
+  cacheeLe = 0;
+  verifierMaj();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (!cacheeLe) cacheeLe = Date.now(); } else auRetour();
+});
+window.addEventListener('pagehide', () => { if (!cacheeLe) cacheeLe = Date.now(); });
+window.addEventListener('pageshow', ev => { if (ev.persisted) auRetour(); });
+verifierMaj();
 </script>
 </body>
 </html>
